@@ -25,7 +25,7 @@
 
 **Car World AI** is an AI-powered automotive research and discovery platform that helps users explore vehicles, compare specifications, and ask automotive questions through a conversational interface.
 
-Instead of depending entirely on static filters and manual specification searches, users can interact with an AI assistant using natural language.
+Rather than relying entirely on static filters and manual specification searches, users can interact with an AI assistant using natural language.
 
 The platform combines:
 
@@ -39,7 +39,7 @@ The platform combines:
 
 A central engineering objective is **LLM provider reliability**.
 
-Groq serves as the primary inference provider, using `openai/gpt-oss-120b`. When the primary provider encounters HTTP 429 rate limits, the backend can route requests to a separately hosted fine-tuned Qwen3-4B LoRA model on Hugging Face Spaces.
+Groq serves as the primary inference provider using `openai/gpt-oss-120b`. When the primary provider encounters HTTP 429 rate limits, the backend can route requests to a separately hosted Qwen3-4B model on Hugging Face Spaces.
 
 The provider router also implements cooldown-based recovery, allowing the application to resume using its primary provider.
 
@@ -70,7 +70,7 @@ The provider router also implements cooldown-based recovery, allowing the applic
 ### 2. Multi-Provider LLM Architecture
 
 - Groq-hosted `openai/gpt-oss-120b` as the primary model.
-- Fine-tuned Qwen3-4B LoRA model as the fallback provider.
+- Qwen3-4B as the fallback provider.
 - Remote fallback inference through Hugging Face Spaces.
 - Automatic fallback on primary-provider HTTP 429 responses.
 - Cooldown-based recovery to the primary provider.
@@ -78,8 +78,8 @@ The provider router also implements cooldown-based recovery, allowing the applic
 
 ### 3. Automotive Information Retrieval
 
-- PostgreSQL-backed structured automotive information.
-- Tool-based database queries.
+- PostgreSQL-backed structured automotive information containing **1,276 vehicle records**.
+- Tool-based database queries through a bounded agent with **three validated tools**.
 - Tavily-powered external web search.
 - Backend-managed retrieval and response generation.
 
@@ -153,7 +153,7 @@ flowchart TD
 
     G --> J["Fallback Provider"]
     J --> K["Hugging Face Space"]
-    K --> L["Fine-tuned Qwen3-4B"]
+    K --> L["Qwen3-4B"]
 
     F --> M["Tool Execution"]
     M --> N["PostgreSQL"]
@@ -161,12 +161,10 @@ flowchart TD
 
     N --> P["Retrieved Information"]
     O --> P
-
     P --> F
 
     I --> Q["Response Generation"]
     L --> Q
-
     Q --> R["API Response"]
     R --> B
 ```
@@ -192,19 +190,18 @@ flowchart TD
 
 A central design decision is to avoid making the application dependent on a single inference provider.
 
-The backend implements a primary-and-fallback strategy.
+The backend implements a primary-and-fallback strategy:
 
 ```mermaid
 flowchart TD
     A["Incoming Request"] --> B["Provider Router"]
-
     B --> C["Groq: GPT-OSS-120B"]
 
     C -->|Successful Response| D["Return Primary Response"]
     C -->|HTTP 429 Rate Limit| E["Activate Fallback"]
 
     E --> F["Hugging Face Space"]
-    F --> G["Fine-tuned Qwen3-4B"]
+    F --> G["Qwen3-4B"]
     G --> H["Return Fallback Response"]
 
     E --> I["Cooldown Period"]
@@ -215,8 +212,9 @@ flowchart TD
 | Provider | Model | Role |
 |---|---|---|
 | Primary | `openai/gpt-oss-120b` via Groq | Main conversational inference |
-| Fallback | Fine-tuned Qwen3-4B LoRA | Alternative inference during primary rate limits |
+| Fallback | Qwen3-4B | Alternative inference during primary rate limits |
 | Hosting | Hugging Face Spaces | Remote fallback inference |
+| Adapter | Qwen3-4B LoRA | Versioned, reusable artifact; see [Fine-Tuned Model Integration](#fine-tuned-model-integration) |
 
 Provider-specific handling remains inside the backend, keeping the frontend independent of inference-provider selection.
 
@@ -226,7 +224,7 @@ Provider-specific handling remains inside the backend, keeping the frontend inde
 
 LLM applications introduce risks beyond conventional API security. User messages, retrieved content, and tool arguments can influence model behavior.
 
-Car World AI uses layered security controls to reduce these risks.
+Car World AI uses layered security controls to reduce these risks:
 
 ```mermaid
 flowchart TD
@@ -285,6 +283,47 @@ The batch runner is a standalone offline utility, not part of the live conversat
 
 ---
 
+## Evaluation
+
+Results below are from local evaluation and backend test runs, not from live production traffic.
+
+### Live Case Evaluation
+
+- **Cases evaluated:** 40 live cases.
+- **Deterministically scored cases:** 15/16 (93.8%).
+- **EMI cases:** 5/5 passed.
+- **Tool-execution cases:** 3/3 passed.
+- **Vehicle-specification cases:** 7/8 passed.
+- **Cases requiring human review:** 24 cases.
+
+The 24 human-review cases are reported separately and should not be interpreted as automatically passed.
+
+### Backend Tests
+
+- **Backend test suite:** 324/324 tests passed (`pytest`).
+- **Run:** `cd backend && python -m pytest -q`.
+
+### Prompt-Token Optimization
+
+- **Estimated prompt tokens:** Reduced from 841 to 764 (9.2% lower).
+- **Method:** Deterministic heuristic token estimation for diagnostics, not billing-grade accounting.
+- **Details:** See [`docs/OPTIMIZATION_REPORT.md`](docs/OPTIMIZATION_REPORT.md).
+
+### Fine-Tuned Model
+
+- **Adapter:** Qwen3-4B LoRA, published on Hugging Face.
+- **Checks passed:** Training, evaluation, and publishing checks.
+- **Benchmark:** Benchmarked against the base Qwen3-4B model.
+- **Production decision:** Base Qwen3-4B retained for production fallback for better stability and consistency; LoRA adapter kept as a versioned, reusable artifact.
+
+### Security & Reliability
+
+- **Defenses implemented:** Prompt-injection defenses, PII redaction, schema-based tool validation, provider failover, and production rate limiting.
+- **Agent:** Bounded agent with three validated tools.
+- **Data and integrations:** 1,276 PostgreSQL vehicle records, Groq GPT-OSS-120B, and Tavily search.
+
+---
+
 ## Technology Stack
 
 | Category | Technologies |
@@ -293,14 +332,15 @@ The batch runner is a standalone offline utility, not part of the live conversat
 | Backend | FastAPI |
 | Frontend | HTML, CSS, JavaScript |
 | Primary LLM | GPT-OSS-120B via Groq |
-| Fallback Model | Qwen3-4B with LoRA |
+| Fallback Model | Qwen3-4B |
+| Model Adapter | Qwen3-4B LoRA (versioned artifact) |
 | Model Hosting | Hugging Face Spaces |
 | Model Integration | Gradio Client |
-| Database | PostgreSQL |
+| Database | PostgreSQL — 1,276 vehicle records |
 | Authentication | Supabase |
 | Web Search | Tavily |
 | Database Migrations | Alembic |
-| Testing | Pytest |
+| Testing | Pytest — 324 tests |
 | Deployment | Render |
 | Version Control | Git, GitHub |
 
@@ -308,7 +348,7 @@ The batch runner is a standalone offline utility, not part of the live conversat
 
 ## Fine-Tuned Model Integration
 
-Car World AI integrates a Qwen3-4B model with a LoRA adapter as its secondary inference provider.
+Car World AI integrates a Qwen3-4B model with a LoRA adapter as a versioned artifact.
 
 The inference service is hosted separately on Hugging Face Spaces and accessed by the backend using the Gradio Client.
 
@@ -316,6 +356,8 @@ The inference service is hosted separately on Hugging Face Spaces and accessed b
 
 - [Qwen3 Inference Space](https://huggingface.co/spaces/ansh9057/carworld-qwen3-inference)
 - [Qwen3-4B LoRA Adapter](https://huggingface.co/ansh9057/carworld-qwen3-4b-lora)
+
+The LoRA adapter was fine-tuned, evaluated, benchmarked against the base Qwen3-4B model, and published. For production fallback, the base Qwen3-4B model is retained for better stability and consistency, with the adapter kept as a versioned, reusable artifact.
 
 This integration demonstrates experience with:
 
@@ -365,7 +407,6 @@ response = requests.post(
 )
 
 response.raise_for_status()
-
 print(response.json())
 ```
 
@@ -428,7 +469,7 @@ Activate it:
 
 **Windows**
 
-```bash
+```powershell
 .venv\Scripts\activate
 ```
 
@@ -462,12 +503,12 @@ Optional performance configuration includes:
 - `SEMANTIC_CACHE_TTL_SECONDS`
 - `SEMANTIC_CACHE_MAX_ENTRIES`
 - `SEMANTIC_CACHE_SIMILARITY_THRESHOLD`
-- `GROQ_*_PRICE_PER_1M`
-- `QWEN3_*_PRICE_PER_1M`
+- `GROQ___PRICE_PER_1M`
+- `QWEN3___PRICE_PER_1M`
 
 Semantic caching is disabled by default.
 
-Refer to `.env.example` and `docs/DEPLOYMENT.md` for the actual configuration details.
+Refer to `.env.example` and [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for the actual configuration details.
 
 **Never commit API keys, passwords, access tokens, or other secrets to GitHub.**
 
@@ -479,25 +520,17 @@ From the repository root:
 python -m uvicorn --app-dir backend app.main:app --reload --port 8000
 ```
 
-Backend:
-
-```text
-http://127.0.0.1:8000
-```
+Backend: `http://127.0.0.1:8000`
 
 ### 6. Start the Frontend
 
 On Windows:
 
-```bash
+```cmd
 start-frontend.cmd
 ```
 
-Frontend:
-
-```text
-http://127.0.0.1:5500
-```
+Frontend: `http://127.0.0.1:5500`
 
 ### 7. Run Tests
 
